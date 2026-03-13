@@ -93,14 +93,21 @@ When the server and client run on the same machine, they can share a named memor
 { "shm": true, "name": "/membrane_demo", "offset": 0, "size": 4096, "dtype": 7, "shape": [1024] }
 ```
 
-The client opens the same OS memory region and creates a TypedArray view directly over the mapped pages. When the server mutates the data, the client sees the changes immediately — no IPC, no copies.
+The client opens the same OS memory region via `mmap` (POSIX) or `OpenFileMappingA` (Windows) and reads typed array data directly from the mapped pages. When the server mutates the data in-place, the client sees the changes immediately — no IPC, no copies.
 
-To use shm transport, provide a `shmHandler` in client options:
+Opening shared memory requires native code, and the approach differs by platform:
+
+#### Electron (N-API C addon)
+
+A C addon calls the OS mmap API and returns an **external ArrayBuffer** backed directly by the shared memory. The zero-copy extends all the way to the JS renderer — the `Float32Array` view IS the mapped pages.
+
+The `js/` client package is platform-agnostic, so you inject the native addon via `shmHandler`:
 
 ```typescript
+import { membrane } from "membrane-client";
+
 const client = membrane("http://localhost:5000", {
   shmHandler: (descriptor) => {
-    // Platform-specific: open shared memory and return MembraneArray
     const buffer = addon.openSharedMemory(descriptor.name, descriptor.size);
     const view = new Float32Array(buffer, descriptor.offset, descriptor.shape.reduce((a, b) => a * b, 1));
     return { data: view, shape: descriptor.shape, dtype: descriptor.dtype };
@@ -108,7 +115,26 @@ const client = membrane("http://localhost:5000", {
 });
 ```
 
-The `js/` package is intentionally platform-agnostic — it doesn't know how to open shared memory. That logic lives in the client examples (Electron N-API addon, Tauri Rust commands).
+#### Tauri (Rust mmap)
+
+Tauri takes a different approach. The Rust backend holds the mmap pointer in process state, and the frontend talks to it via Tauri IPC commands — the `membrane-client` JS package is not involved.
+
+```
+Frontend                         Rust backend
+────────                         ────────────
+fetch("/api/data")
+  → JSON descriptor
+invoke("open_shm", descriptor)  → shm::open_shm() → mmap
+                                   stores *mut u8 in ShmState
+  ← first 20 values (JSON)
+
+invoke("read_shm")              → re-reads same pointer
+  ← current values (JSON)         no new mmap call
+```
+
+The zero-copy exists between Python and Rust — both processes read/write the same physical pages. There is a serialization boundary at Tauri IPC (Rust reads the mapped `f32` values and returns them as JSON), so the frontend doesn't hold a direct pointer. But the core proof holds: the Rust side re-reads the same `*mut u8` after a server-side mutation and sees the new values without re-opening anything.
+
+This tradeoff is inherent to Tauri's security model (no `nodeIntegration`, no raw memory access from the webview). In exchange, you get a smaller binary, no C toolchain, and memory-safe native code.
 
 ## Running the Examples
 
@@ -216,23 +242,48 @@ socket.send()                        Float32Array view
 
 ### Shared Memory Transport
 
+Both Electron and Tauri open the same OS shared memory region. The difference is where the mmap pointer lives:
+
+**Electron** — pointer in JS process (full zero-copy to renderer):
+
 ```
-Python server                        JS/Rust client
-─────────────                        ──────────────
+Python server                        Electron (Node.js / Chromium)
+─────────────                        ────────────────────────────
 mmap.mmap(-1, size,                  GET /api/data → JSON descriptor
   tagname="tag")                          │
   │                                       ▼
-write(arr.tobytes())                 open_shm(name, size)
+write(arr.tobytes())                 N-API addon: mmap(name, size)
   │                                       │
   │  ┌──────────────────────┐            │
   └──│  OS shared memory    │────────────┘
      │  (same physical      │
-     │   pages)             │       Float32Array / &[f32]
-     └──────────────────────┘       view over mapped pages
-              │
+     │   pages)             │       external ArrayBuffer
+     └──────────────────────┘       → Float32Array view
+              │                       (IS the shared memory)
               ▼
      Server mutates in-place
-     Client sees changes instantly
+     Renderer sees changes instantly
+```
+
+**Tauri** — pointer in Rust process (zero-copy Python↔Rust, IPC to webview):
+
+```
+Python server              Rust backend                Webview
+─────────────              ────────────                ───────
+mmap(-1, size,             invoke("open_shm")          fetch descriptor
+  tagname="tag")              │                         from Flask
+  │                           ▼                              │
+  │                      shm::open_shm()                     │
+  │                      → *mut u8 stored    ◄───────────────┘
+  │                        in ShmState        Tauri IPC
+  │  ┌──────────────┐        │
+  └──│ OS shared    │────────┘
+     │ memory       │    &[f32] slice           values as JSON
+     └──────────────┘    reads same pages  ──────────►  UI
+           │
+           ▼
+  Server mutates in-place
+  Rust re-reads same pointer → new values
 ```
 
 ## Project Layout Reference
