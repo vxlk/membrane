@@ -195,8 +195,6 @@ npm run build
 npx jest --forceExit
 ```
 
-6 tests: conformance fixture decoding, edge cases (scalars, empty arrays, short buffers, unknown dtypes).
-
 ### Python
 
 ```bash
@@ -204,8 +202,6 @@ cd implementations/python
 pip install -e ".[dev]"
 pytest -v
 ```
-
-35 tests: wire round-trips for all 8 dtypes, conformance (decode/encode/round-trip against fixtures), Flask decorator, COOP/COEP headers, SharedMemoryPool operations.
 
 ### Conformance
 
