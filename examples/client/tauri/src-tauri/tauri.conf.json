@@ -1,0 +1,21 @@
+{
+  "productName": "membrane-tauri-demo",
+  "version": "0.1.0",
+  "identifier": "com.membrane.tauri-demo",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Membrane — Tauri Zero-Copy Demo",
+        "width": 900,
+        "height": 700
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src http://localhost:5000 ipc: http://ipc.localhost"
+    }
+  }
+}

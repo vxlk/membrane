@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Membrane — Tauri Zero-Copy Demo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0d1117; color: #e6edf3; padding: 32px; }
+    h1 { font-size: 24px; margin-bottom: 4px; }
+    .subtitle { color: #7d8590; margin-bottom: 24px; }
+    .steps { display: flex; gap: 16px; margin-bottom: 24px; }
+    .step { flex: 1; }
+    button {
+      display: block; width: 100%; padding: 12px 20px;
+      background: #238636; border: 1px solid #2ea043; border-radius: 6px;
+      color: #fff; font-size: 14px; font-weight: 600; cursor: pointer;
+    }
+    button:hover { background: #2ea043; }
+    button:disabled { opacity: 0.4; cursor: default; }
+    button.mutate { background: #da3633; border-color: #f85149; }
+    button.mutate:hover { background: #f85149; }
+    button.reread { background: #1f6feb; border-color: #388bfd; }
+    button.reread:hover { background: #388bfd; }
+    .step-label { font-size: 12px; color: #7d8590; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.5px; }
+    #log {
+      background: #161b22; border: 1px solid #30363d; border-radius: 6px;
+      padding: 16px; font-family: 'Cascadia Code', 'Fira Code', monospace;
+      font-size: 13px; line-height: 1.6; white-space: pre-wrap;
+      min-height: 300px; overflow-y: auto;
+    }
+    .pass { color: #3fb950; font-weight: bold; }
+    .fail { color: #f85149; font-weight: bold; }
+    .dim { color: #484f58; }
+    .highlight { color: #ffa657; }
+    .info { color: #58a6ff; }
+  </style>
+</head>
+<body>
+  <h1>Membrane Zero-Copy Demo</h1>
+  <p class="subtitle">Shared memory between Python server and Tauri — no copies, no serialization</p>
+
+  <div class="steps">
+    <div class="step">
+      <div class="step-label">Step 1: Open Shared Memory</div>
+      <button id="btn-open" onclick="openShm()">Open SHM Region</button>
+    </div>
+    <div class="step">
+      <div class="step-label">Step 2: Server Mutates In-Place</div>
+      <button id="btn-mutate" class="mutate" onclick="mutate()" disabled>Mutate (x2)</button>
+    </div>
+    <div class="step">
+      <div class="step-label">Step 3: Re-read Same Buffer</div>
+      <button id="btn-reread" class="reread" onclick="reread()" disabled>Re-read Buffer</button>
+    </div>
+  </div>
+
+  <div id="log"></div>
+
+  <script>
+    const { invoke } = window.__TAURI__.core;
+    const logEl = document.getElementById('log');
+    let beforeValues = null;
+    let currentDescriptor = null;
+
+    function write(text, cls) {
+      const span = document.createElement('span');
+      if (cls) span.className = cls;
+      span.textContent = text;
+      logEl.appendChild(span);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function fmt(arr) {
+      return '[' + arr.map(v => v.toFixed(1)).join(', ') + ']';
+    }
+
+    async function openShm() {
+      logEl.innerHTML = '';
+      write('1. Fetching shm descriptor from server...\n', 'info');
+
+      try {
+        // Fetch descriptor from Flask server
+        const resp = await fetch('http://localhost:5000/api/data');
+        currentDescriptor = await resp.json();
+        write(`   name: ${currentDescriptor.name}\n`);
+        write(`   size: ${currentDescriptor.size} bytes\n`);
+
+        // Open shared memory via Tauri command (Rust mmap)
+        write('   Opening shared memory via Rust mmap...\n', 'info');
+        const result = await invoke('open_shm', {
+          name: currentDescriptor.name,
+          size: currentDescriptor.size,
+          offset: currentDescriptor.offset,
+          dtype: currentDescriptor.dtype,
+          shape: currentDescriptor.shape,
+        });
+
+        write(`   Buffer: ${result.bufferSize} bytes\n`);
+        write(`   Shape: [${result.shape}]  Elements: ${result.total}\n`);
+        write('   First 10 values: ');
+        beforeValues = result.values.slice(0, 10);
+        write(fmt(beforeValues) + '\n', 'highlight');
+        write('\n');
+
+        document.getElementById('btn-mutate').disabled = false;
+        document.getElementById('btn-reread').disabled = false;
+      } catch (e) {
+        write('Error: ' + (e.message || e) + '\n', 'fail');
+      }
+    }
+
+    async function mutate() {
+      write('2. Telling server to double all values in shared memory...\n', 'info');
+      const resp = await fetch('http://localhost:5000/api/mutate', { method: 'POST' });
+      const result = await resp.json();
+      write('   Server confirmed mutation.\n', 'dim');
+      write('   (Server-side sample: ' + fmt(result.sample) + ')\n', 'dim');
+      write('\n');
+    }
+
+    async function reread() {
+      write('3. Re-reading the SAME mapped memory (no re-open, no re-fetch)...\n', 'info');
+
+      try {
+        const result = await invoke('read_shm', {
+          offset: currentDescriptor.offset,
+          dtype: currentDescriptor.dtype,
+          shape: currentDescriptor.shape,
+        });
+
+        const afterValues = result.values.slice(0, 10);
+        write('   First 10 values: ');
+        write(fmt(afterValues) + '\n', 'highlight');
+
+        // Check if values changed
+        const changed = beforeValues && beforeValues.some((v, i) => v !== afterValues[i]);
+        write('\n');
+        if (changed) {
+          write('   ZERO-COPY VERIFIED\n', 'pass');
+          write('   Values changed without re-opening shared memory.\n', 'pass');
+          write('   The Rust mmap pointer reads the same physical pages\n', 'dim');
+          write('   that the Python server mutated.\n', 'dim');
+        } else {
+          write('   Values unchanged — click Mutate first, then Re-read.\n', 'fail');
+        }
+        write('\n');
+
+        // Update before for next round
+        beforeValues = afterValues;
+      } catch (e) {
+        write('Error: ' + (e.message || e) + '\n', 'fail');
+      }
+    }
+  </script>
+</body>
+</html>

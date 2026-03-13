@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[project]
+name = "membrane"
+version = "0.1.0"
+description = "Typed array transport — HTTP when remote, shared memory when local"
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.21"]
+
+[project.optional-dependencies]
+flask = ["flask>=2.0"]
+dev = ["pytest>=7.0", "flask>=2.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
