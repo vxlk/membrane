@@ -1,6 +1,8 @@
 # Membrane
 
-Zero-copy typed array transport between Python and JavaScript. HTTP binary when remote, shared memory when local.
+Goal: Eliminate large buffer transport costs in web native - with the same code paths for flask REST APIs.
+
+How: Zero-copy typed array transport between Python and JavaScript. HTTP binary when remote, shared memory when local.
 
 Membrane defines a compact wire format for numpy/TypedArray data and a shared memory protocol that lets a Python server and a JS client read the **same physical pages** with no serialization and no copies.
 
